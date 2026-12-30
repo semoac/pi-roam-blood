@@ -1,0 +1,15 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Pi Roam
+GenericName=Coding agent client
+GenericName[es]=Cliente de agente de programación
+Comment=Unofficial Linux shell for Pi Roam
+Comment[es]=Cliente Linux no oficial para Pi Roam
+Exec=@EXEC@
+Icon=dev.piroam.Desktop
+Terminal=false
+Categories=Development;
+Keywords=pi;roam;agent;
+StartupNotify=true
+StartupWMClass=dev.piroam.Desktop

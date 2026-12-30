@@ -1,0 +1,470 @@
+/// The window shell of Pi Roam's desktop app: a GTK window around a WebKit view of the local Pi.
+namespace pi_roam_desktop
+
+const APP_ID: str = "dev.piroam.Desktop"
+const DIR: str = "pi-roam-desktop"
+/// Stands in as the base of the error page while the Pi's own address is unknown.
+const NO_URL: str = "http://127.0.0.1"
+
+/// What the callbacks share, kept in a `std.hot` box whose handle is their `user_data`.
+struct App {
+    app: u64
+    window: u64
+    view: u64
+    /// Origin of the Pi: the only one that stays in the window and gets permissions.
+    origin: str
+    debug: bool
+    bridge: Bridge
+}
+
+fn app_of(h: u64) -> u64 {
+    std.hot.with_box<App, u64>(h, { a => a.app })
+}
+
+fn window_of(h: u64) -> u64 {
+    std.hot.with_box<App, u64>(h, { a => a.window })
+}
+
+fn view_of(h: u64) -> u64 {
+    std.hot.with_box<App, u64>(h, { a => a.view })
+}
+
+fn origin_of_pi(h: u64) -> str {
+    std.hot.with_box<App, str>(h, { a => a.origin.clone() })
+}
+
+fn debug_log(h: u64, message: str) needs { std.sys.Stdio } {
+    if std.hot.with_box<App, bool>(h, { a => a.debug }) {
+        std.sys.Stdio.eprintln("pi-roam-desktop: $message")
+    }
+}
+
+/// `scheme://host[:port]` of a URL, or "" when it has no authority.
+fn url_origin(url: str) -> str {
+    let scheme_end = try { url.find("://")? } catch { NotFound { .. } => return "" }
+    loop (i: u64 = scheme_end + 3) {
+        if i >= url.len() {
+            break url.clone()
+        }
+        let c = url.byte(i)
+        if c == '/' || c == '?' || c == '#' {
+            break url[0..i].clone()
+        }
+        continue(i + 1)
+    }
+}
+
+fn is_web(url: str) -> bool {
+    url.starts_with("http://") || url.starts_with("https://")
+}
+
+fn is_pi_url(h: u64, url: str) -> bool {
+    is_web(url) && url_origin(url) == origin_of_pi(h)
+}
+
+/// Whether the page now shown belongs to the Pi.
+fn shows_pi(h: u64) -> bool needs { Gtk } {
+    is_pi_url(h, cstr_text(Gtk.view_uri(view_of(h))))
+}
+
+fn open_outside(url: str) needs { Gtk } {
+    if is_web(url) || url.starts_with("mailto:") {
+        let _ = Gtk.open_uri(z(url), 0, 0)
+    }
+}
+
+// ---- Paths and saved window state -------------------------------------------
+
+/// Create `path`; what needs it fails on its own later, so only say why.
+fn ensure_dir(path: str) needs { std.sys.Fs, std.sys.Stdio } {
+    try { std.sys.Fs.make_dir_all(path)? } catch {
+        std.sys.IoError { .. } => std.sys.Stdio.eprintln("pi-roam-desktop: cannot create $path"),
+    }
+}
+
+/// `$var/pi-roam-desktop`, or `$HOME/fallback/pi-roam-desktop`.
+fn xdg_dir(var: str, fallback: str) -> str needs { std.sys.Env } {
+    let set = std.sys.Env.var(var) ?? ""
+    let base = if set.starts_with("/") {
+        set
+    } else {
+        let home = std.sys.Env.var("HOME") ?? "/tmp"
+        "$home/$fallback"
+    }
+    "$base/$DIR"
+}
+
+fn state_file() -> str needs { std.sys.Env } {
+    let dir = xdg_dir("XDG_STATE_HOME", ".local/state")
+    "$dir/window"
+}
+
+/// The `i`th number of the saved state, or 0.
+fn number(parts: Vec<str>, i: u64) -> u64 {
+    if i >= parts.len() {
+        return 0
+    }
+    try { std.num.parse_u64(parts[i])? } catch {
+        std.Malformed { .. } => 0,
+        std.Overflow { .. } => 0,
+    }
+}
+
+/// The file holds `width height maximized zoom%`.
+fn restore_window(window: u64, view: u64) needs { Gtk, std.sys.Env, std.sys.Fs } {
+    // No file yet on the first run: the defaults apply.
+    let text = std.sys.Fs.read_text(state_file()) ?? ""
+    let parts = text.trim().split(" ")
+    let width = number(parts, 0)
+    let height = number(parts, 1)
+    if width >= 300 && width <= 16000 && height >= 200 && height <= 16000 {
+        Gtk.window_set_default_size(window, width.to_i32(), height.to_i32())
+    } else {
+        Gtk.window_set_default_size(window, 1200, 800)
+    }
+    if number(parts, 2) == 1 {
+        Gtk.window_maximize(window)
+    }
+    let zoom = number(parts, 3)
+    if zoom >= 30 && zoom <= 300 {
+        Gtk.view_set_zoom(view, zoom.to_f64() / 100.0)
+    }
+}
+
+fn save_window(h: u64) needs { Gtk, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let window = window_of(h)
+    let width: i32 = 0
+    let height: i32 = 0
+    Gtk.window_default_size(window, mut width, mut height)
+    let maximized = Gtk.window_is_maximized(window)
+    let zoom = (Gtk.view_zoom(view_of(h)) * 100.0 + 0.5).to_u64()
+    ensure_dir(xdg_dir("XDG_STATE_HOME", ".local/state"))
+    try { std.sys.write_text(state_file(), "$width $height $maximized $zoom\n")? } catch {
+        std.sys.IoError { .. } => std.sys.Stdio.eprintln("pi-roam-desktop: cannot save the window state"),
+    }
+}
+
+// ---- Loading ----------------------------------------------------------------
+
+/// Make sure the Pi runs and point the view at it.
+fn start(h: u64) needs { Gtk, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    debug_log(h, "start")
+    try {
+        let url = server_url()?
+        std.hot.with_box_mut<App, ()>(h, { a => a.origin = url_origin(url) })
+        Gtk.view_load_uri(view_of(h), z(url))
+    } catch {
+        PiError { message } => show_error(h, message),
+    }
+}
+
+/// The page to show instead of the Pi, with a way to try again. `message` is one of our own texts.
+fn show_error(h: u64, message: str) needs { Gtk, std.sys.Stdio } {
+    debug_log(h, "error: $message")
+    let origin = origin_of_pi(h)
+    let base = if origin.is_empty() { NO_URL } else { origin }
+    // 0: no separate base URI.
+    Gtk.view_load_error_page(view_of(h), z(error_page(message)), z(base), 0)
+}
+
+fn sign_in(h: u64) needs { Gtk, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    debug_log(h, "sign-in")
+    try {
+        let link = sign_in_url()?
+        Gtk.view_load_uri(view_of(h), z(link.expose()))
+    } catch {
+        PiError { message } => show_error(h, message),
+    }
+}
+
+fn set_theme(theme: Theme) needs { Gtk } {
+    let property = "gtk-application-prefer-dark-theme"
+    let settings = Gtk.settings_default()
+    match theme {
+        .System => Gtk.settings_reset(settings, z(property)),
+        .Light => Gtk.object_set_int(settings, z(property), 0, 0),
+        .Dark => Gtk.object_set_int(settings, z(property), 1, 0),
+    }
+}
+
+fn error_page(message: str) -> str {
+    let style = "body{font:16px system-ui,sans-serif;display:flex;flex-direction:column;align-items:center;justify-content:center;height:90vh;text-align:center}a{display:inline-block;padding:10px 24px;border-radius:8px;background:#3b6cf6;color:#fff;text-decoration:none}"
+    "<!doctype html><meta charset=\"utf-8\"><meta name=\"color-scheme\" content=\"light dark\"><title>Pi Roam</title><style>$style</style><h1>Pi Roam is not reachable</h1><p>$message</p><a href=\"piroam-retry:\">Retry</a>"
+}
+
+fn on_idle_start(h: u64) -> i32 needs { Gtk, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    start(h)
+    0
+}
+
+// ---- Signals ----------------------------------------------------------------
+
+fn on_title(view: u64, _pspec: u64, h: u64) needs { Gtk } {
+    let title = cstr_text(Gtk.view_title(view))
+    Gtk.window_set_title(window_of(h), z(if title.is_empty() { "Pi Roam" } else { title }))
+}
+
+fn on_load_changed(_view: u64, event: u32, h: u64) needs { Gtk, std.sys.Stdio } {
+    if event == 0 {
+        debug_log(h, "load: started")
+    } else if event == 1 {
+        debug_log(h, "load: redirected")
+    } else if event == 2 {
+        debug_log(h, "load: committed")
+        Gtk.settings_set_clipboard(Gtk.view_settings(view_of(h)), if shows_pi(h) { 1 } else { 0 })
+    } else {
+        debug_log(h, "load: finished")
+    }
+}
+
+fn on_load_failed(_view: u64, _event: u32, _uri: std.ffi.CStr, error: u64, h: u64) -> i32 needs { Gtk, std.sys.Stdio } {
+    // A load replaced by another one, or turned into a download, is not a failure.
+    if Gtk.error_matches(error, Gtk.network_error_quark(), 302) != 0 {
+        return 1
+    }
+    if Gtk.error_matches(error, Gtk.policy_error_quark(), 102) != 0 {
+        return 1
+    }
+    debug_log(h, "load: failed")
+    show_error(h, "Check that the local Pi is running, then try again.")
+    1
+}
+
+/// Kinds: 0 navigation, 1 new window, 2 response.
+fn on_decide_policy(view: u64, decision: u64, kind: u32, h: u64) -> i32 needs { Gtk, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    if kind == 2 {
+        let headers = Gtk.response_headers(Gtk.response_of(decision))
+        let attachment = headers != 0 && cstr_text(Gtk.header(headers, z("Content-Disposition"))).trim().starts_with("attachment")
+        if attachment || Gtk.response_mime_supported(decision) == 0 {
+            Gtk.policy_download(decision)
+            return 1
+        }
+        return 0
+    }
+    let action = Gtk.decision_action(decision)
+    let url = cstr_text(Gtk.request_uri(Gtk.action_request(action)))
+    if url.starts_with("piroam-retry:") {
+        Gtk.policy_ignore(decision)
+        // Not from inside the decision: the new load would start before this one is dropped.
+        let _ = Gtk.idle_add(on_idle_start, h)
+        return 1
+    }
+    let new_window = kind == 1
+    let link_clicked = Gtk.action_type(action) == 0
+    if !new_window && !link_clicked {
+        return 0
+    }
+    if is_pi_url(h, url) {
+        if !new_window {
+            return 0
+        }
+        Gtk.view_load_uri(view, z(url))
+    } else if is_web(url) || url.starts_with("mailto:") {
+        open_outside(url)
+    } else {
+        return 0
+    }
+    Gtk.policy_ignore(decision)
+    1
+}
+
+/// `window.open`: never a second web view.
+fn on_create(view: u64, action: u64, h: u64) -> u64 needs { Gtk } {
+    let url = cstr_text(Gtk.request_uri(Gtk.action_request(action)))
+    if is_pi_url(h, url) {
+        Gtk.view_load_uri(view, z(url))
+    } else {
+        open_outside(url)
+    }
+    0
+}
+
+fn on_permission(_view: u64, request: u64, h: u64) -> i32 needs { Gtk } {
+    let wanted = Gtk.instance_is_a(request, Gtk.notification_request_type()) != 0 || Gtk.instance_is_a(request, Gtk.clipboard_request_type()) != 0
+    if wanted && shows_pi(h) {
+        Gtk.permission_allow(request)
+    } else {
+        Gtk.permission_deny(request)
+    }
+    1
+}
+
+fn on_download_started(_session: u64, download: u64, h: u64) needs { Gtk, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let _ = Gtk.on_decide_destination(download, z("decide-destination"), on_decide_destination, h, 0, 0)
+}
+
+/// Save into the Downloads folder, numbering the name rather than overwriting.
+fn on_decide_destination(download: u64, suggested: std.ffi.CStr, _h: u64) -> i32 needs { Gtk, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let folder = cstr_text(Gtk.user_special_dir(2))
+    let folder = if folder.is_empty() {
+        let home = std.sys.Env.var("HOME") ?? "/tmp"
+        "$home/Downloads"
+    } else {
+        folder
+    }
+    ensure_dir(folder)
+    let asked = cstr_text(.Some(suggested)).replace("/", "_")
+    let name = if asked.is_empty() || asked == "." || asked == ".." { "download" } else { asked }
+    Gtk.download_set_destination(download, z(free_path(folder, name)))
+    1
+}
+
+fn free_path(folder: str, name: str) -> str needs { std.sys.Fs } {
+    loop (n: u64 = 0) {
+        let path = if n == 0 { "$folder/$name" } else { "$folder/($n) $name" }
+        let taken = try { std.sys.Fs.exists(path)? } catch {
+            std.sys.IoError { .. } => false,
+        }
+        if !taken || n >= 999 {
+            break path
+        }
+        continue(n + 1)
+    }
+}
+
+fn zoom_to(h: u64, level: f64) needs { Gtk } {
+    let clamped = if level < 0.3 { 0.3 } else if level > 3.0 { 3.0 } else { level }
+    Gtk.view_set_zoom(view_of(h), clamped)
+}
+
+/// Seen before the page: the shortcuts of the window.
+fn on_key(_controller: u64, key: u32, _code: u32, state: u32, h: u64) -> i32 needs { Gtk } {
+    let window = window_of(h)
+    let view = view_of(h)
+    // F11
+    if key == 0xffc8 {
+        if Gtk.window_is_fullscreen(window) != 0 {
+            Gtk.window_unfullscreen(window)
+        } else {
+            Gtk.window_fullscreen(window)
+        }
+        return 1
+    }
+    // Control, without Alt.
+    if state & 4 == 0 || state & 8 != 0 {
+        return 0
+    }
+    // r R
+    if key == 0x72 || key == 0x52 {
+        Gtk.view_reload(view)
+    // q Q
+    } else if key == 0x71 || key == 0x51 {
+        Gtk.window_close(window)
+    // + = keypad+
+    } else if key == 0x2b || key == 0x3d || key == 0xffab {
+        zoom_to(h, Gtk.view_zoom(view) + 0.1)
+    // - keypad-
+    } else if key == 0x2d || key == 0xffad {
+        zoom_to(h, Gtk.view_zoom(view) - 0.1)
+    // 0 keypad0
+    } else if key == 0x30 || key == 0xffb0 {
+        zoom_to(h, 1.0)
+    } else {
+        return 0
+    }
+    1
+}
+
+fn on_close(_window: u64, h: u64) -> i32 needs { Gtk, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    save_window(h)
+    0
+}
+
+/// A message the page posted to `webkit.messageHandlers.piHost`.
+fn on_page_message(_manager: u64, value: u64, h: u64) needs { Gtk, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    if !shows_pi(h) {
+        return
+    }
+    let json = cstr_text(Gtk.js_to_json(value, 0))
+    let action = std.hot.with_box_mut<App, BridgeAction>(h, { a => Bridge.handle(mut a.bridge, json) })
+    match move action {
+        .Nothing => debug_log(h, "bridge: nothing to do"),
+        .SignIn => {
+            debug_log(h, "bridge: signedOut")
+            sign_in(h)
+        },
+        .SetTheme { theme } => {
+            debug_log(h, "bridge: appearance")
+            set_theme(theme)
+        },
+        .Hello { theme, script } => {
+            debug_log(h, "bridge: hello")
+            set_theme(theme)
+            // -1: NUL-terminated; the rest: default world, nobody waits for the result.
+            Gtk.view_evaluate(view_of(h), z(script), -1, 0, 0, 0, 0, 0)
+        },
+    }
+}
+
+// ---- Setup ------------------------------------------------------------------
+
+fn build_view(h: u64) -> u64 needs { Gtk, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let data = xdg_dir("XDG_DATA_HOME", ".local/share")
+    let cache = xdg_dir("XDG_CACHE_HOME", ".cache")
+    ensure_dir(data)
+    ensure_dir(cache)
+    let session = Gtk.session_new(z(data), z(cache))
+    // 1: SQLite storage.
+    Gtk.cookies_persist(Gtk.session_cookies(session), z("$data/cookies.sqlite"), 1)
+    let _ = Gtk.on_notify(session, z("download-started"), on_download_started, h, 0, 0)
+    Gtk.object_new(Gtk.view_type(), z("network-session"), session, 0)
+}
+
+fn on_activate(app: u64, h: u64) needs { Gtk, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let existing = Gtk.app_active_window(app)
+    if existing != 0 {
+        Gtk.window_present(existing)
+        return
+    }
+    let window = Gtk.window_new(app)
+    let view = build_view(h)
+    std.hot.with_box_mut<App, ()>(h, { a =>
+        a.window = window
+        a.view = view
+    })
+    Gtk.window_set_title(window, z("Pi Roam"))
+    Gtk.window_set_icon_name(window, z(APP_ID))
+    restore_window(window, view)
+
+    let _ = Gtk.on_notify(view, z("notify::title"), on_title, h, 0, 0)
+    let _ = Gtk.on_load_changed(view, z("load-changed"), on_load_changed, h, 0, 0)
+    let _ = Gtk.on_load_failed(view, z("load-failed"), on_load_failed, h, 0, 0)
+    let _ = Gtk.on_decide_policy(view, z("decide-policy"), on_decide_policy, h, 0, 0)
+    let _ = Gtk.on_create(view, z("create"), on_create, h, 0, 0)
+    let _ = Gtk.on_permission(view, z("permission-request"), on_permission, h, 0, 0)
+    let manager = Gtk.view_content_manager(view)
+    let _ = Gtk.on_notify(manager, z("script-message-received::piHost"), on_page_message, h, 0, 0)
+    let _ = Gtk.register_message_handler(manager, z("piHost"), 0)
+
+    let keys = Gtk.key_controller_new()
+    // 1: capture phase.
+    Gtk.controller_set_phase(keys, 1)
+    let _ = Gtk.on_key(keys, z("key-pressed"), on_key, h, 0, 0)
+    Gtk.widget_add_controller(window, keys)
+    let _ = Gtk.on_close(window, z("close-request"), on_close, h, 0, 0)
+
+    Gtk.window_set_child(window, view)
+    Gtk.window_present(window)
+    let _ = Gtk.widget_grab_focus(view)
+    // Let the window draw before anything that waits.
+    let _ = Gtk.idle_add(on_idle_start, h)
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, Gtk } {
+        let debug = (std.sys.Env.var("PI_ROAM_DEBUG") ?? "") == "1"
+        let h = std.hot.box_new(App {
+            app: 0,
+            window: 0,
+            view: 0,
+            origin: "",
+            debug,
+            bridge: Bridge.new(),
+        })
+        let app = Gtk.app_new(z(APP_ID), 0)
+        std.hot.with_box_mut<App, ()>(h, { a => a.app = app })
+        let _ = Gtk.on_activate(app, z("activate"), on_activate, h, 0, 0)
+        let status = Gtk.app_run(app, 0, 0)
+        status.to_u8()
+    }
+}

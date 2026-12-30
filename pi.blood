@@ -1,0 +1,76 @@
+namespace pi_roam_desktop
+
+/// Why Pi Roam couldn't be reached. `message` is safe to show: it never holds command output.
+pub struct PiError {
+    pub message: str
+}
+
+/// Base URL (`http://127.0.0.1:<port>`) of the default Pi's server, starting it first if it is not running.
+/// Never stops or restarts a server.
+pub fn server_url() -> str needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { PiError } {
+    let program = pi_roam_program()?
+    if running_port(program)? is .Some(port) { return local_url(port) }
+    // `start` leaves a running server alone; its output (which may hold a sign-in link) is dropped. A failure
+    // shows in the check that follows.
+    let _ = try run_pi_roam(program, ["start"])
+    let .Some(port) = running_port(program)? else {
+        fail PiError { message: "Pi Roam's server did not start; run `pi-roam start` in a terminal" }
+    }
+    local_url(port)
+}
+
+/// A fresh sign-in link (`pi-roam login --link`): it works once, on this machine, for 10 minutes.
+/// It is a credential: load it in the web view (`.expose()`), never print or log it.
+pub fn sign_in_url() -> std.Redacted<str> needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { PiError } {
+    let output = run_pi_roam(pi_roam_program()?, ["login", "--link"])?
+    for line in output.lines() {
+        for word in line.trim().split(" ") {
+            if word.starts_with("http://127.0.0.1:") { return std.Redacted.new(word.clone()) }
+        }
+    }
+    fail PiError { message: "`pi-roam login --link` printed no sign-in link" }
+}
+
+fn local_url(port: u64) -> str {
+    "http://127.0.0.1:$port"
+}
+
+/// `pi-roam` on `PATH`, else in `~/.local/bin` (a desktop launcher's `PATH` may lack it).
+fn pi_roam_program() -> str needs { std.sys.Env, std.sys.Fs } fails { PiError } {
+    if std.sys.which("pi-roam", .BinaryOnly) is .Some(found) { return found }
+    if std.sys.Env.var_non_empty("HOME") is .Some(home) {
+        let local = std.path.join(home, ".local/bin/pi-roam")
+        if try { std.sys.Fs.exists(local)? } catch { std.sys.IoError { .. } => false } { return local }
+    }
+    fail PiError { message: "pi-roam was not found on PATH or in ~/.local/bin" }
+}
+
+/// Runs `program` with fixed arguments (no shell) and returns its stdout.
+fn run_pi_roam(program: str, args: [str]) -> str needs { std.sys.Process } fails { PiError } {
+    let command = std.sys.command(program)
+    for a in args { std.sys.arg(mut command, a) }
+    std.sys.timeout(mut command, 60_000_000_000)
+    try { std.sys.Process.run(command)?.stdout.clone() } catch {
+        std.sys.Nonzero { .. } => fail PiError { message: "pi-roam failed; run `pi-roam status` in a terminal" },
+        std.sys.IoError { .. } => fail PiError { message: "pi-roam could not be run or timed out" },
+    }
+}
+
+/// The default Pi's port when its server is running (`pi-roam list --json`).
+fn running_port(program: str) -> Option<u64> needs { std.sys.Process } fails { PiError } {
+    let json = run_pi_roam(program, ["list", "--json"])?
+    try { default_port(std.bytes.of_str(json).view_of())? } catch {
+        std.json.Bad { .. } => fail PiError { message: "unexpected output from `pi-roam list --json`" },
+    }
+}
+
+fn default_port(json: [u8]) -> Option<u64> fails { std.json.Bad } {
+    let pis = std.json.Cursor.new(json).field("pis")?
+    loop {
+        let .Some(pi) = pis.next_elem()? else { break .None }
+        if pi.field("name")?.as_str()? == "default" {
+            if pi.field("state")?.as_str()? != "running" { break .None }
+            break .Some(pi.field("port")?.as_u64()?)
+        }
+    }
+}

@@ -1,0 +1,89 @@
+// The app's side of Pi Roam's host bridge, wire version 1 (pi-roam `plugins/host-bridge/spec`). Pure: the caller
+// passes in the JSON the page posted to `webkit.messageHandlers.piHost` and carries out the returned action.
+namespace pi_roam_desktop
+
+/// The page's light or dark preference (the window's theme should follow it; `System` follows the desktop).
+@derive(Copy, Eq)
+pub enum Theme {
+    System,
+    Light,
+    Dark,
+}
+
+/// What the caller must do for one page message.
+pub enum BridgeAction {
+    Nothing,
+    /// The page has no sign-in: load a fresh `sign_in_url()` in the web view.
+    SignIn,
+    SetTheme { theme: Theme },
+    /// Apply `theme`, then evaluate `script` in the page (the host's `hello`).
+    Hello { theme: Theme, script: str },
+}
+
+/// The host's state. Keep one for the whole app run, so its numbers never start again.
+pub struct Bridge {
+    /// The number of the latest host `hello` sent; 0 before any.
+    priv sequence: u64
+    /// The number the latest `signedOut` answered; 0 before any.
+    priv signed_out_at: u64
+    /// Sign-ins asked for since a page was last signed in.
+    priv sign_ins: u64
+}
+
+pub fn Bridge.new() -> Bridge {
+    Bridge { sequence: 0, signed_out_at: 0, sign_ins: 0 }
+}
+
+/// Takes one message the page posted, as JSON. Malformed messages, other versions and unknown kinds give `Nothing`.
+pub fn Bridge.handle(mut b: Bridge, json: str) -> BridgeAction {
+    try { b.read(std.bytes.of_str(json).view_of())? } catch { std.json.Bad { .. } => BridgeAction.Nothing }
+}
+
+/// Sign-ins in a row before the app gives up, so a sign-in that doesn't stick can't reload the page forever.
+const MAX_SIGN_INS: u64 = 3
+
+fn Bridge.read(mut b: Bridge, json: [u8]) -> BridgeAction fails { std.json.Bad } {
+    let message = std.json.Cursor.new(json)
+    if message.field("version")?.as_u64()? != 1 { return .Nothing }
+    match message.field("kind")?.as_str()? {
+        "hello" => {
+            let theme = theme_of(message.field("appearance")?.as_str()?)
+            b.sequence += 1
+            .Hello { theme, script: hello_script(b.sequence) }
+        },
+        "appearance" => .SetTheme { theme: theme_of(message.field("preference")?.as_str()?) },
+        "signedOut" => {
+            let at = message.field("sequence")?.as_u64()?
+            // One answering an older `hello` is stale.
+            if at < b.sequence || b.sign_ins >= MAX_SIGN_INS {
+                .Nothing
+            } else {
+                b.signed_out_at = at
+                b.sign_ins += 1
+                .SignIn
+            }
+        },
+        "ready" => {
+            // A signed-out page says `ready` too, after its `signedOut`: only another one means signed in.
+            if message.field("sequence")?.as_u64()? != b.signed_out_at { b.sign_ins = 0 }
+            .Nothing
+        },
+        // `bye` and kinds of capabilities we don't name need nothing.
+        _ => .Nothing,
+    }
+}
+
+fn theme_of(preference: str) -> Theme {
+    match preference {
+        "light" => .Light,
+        "dark" => .Dark,
+        _ => .System,
+    }
+}
+
+/// The host `hello`: no insets, titlebar area or regions, since the window has the system's title bar.
+fn hello_script(sequence: u64) -> str {
+    let values = "{\"insets\":{\"top\":0,\"right\":0,\"bottom\":0,\"left\":0},\"titlebarArea\":{\"x\":0,\"y\":0,\"width\":0,\"height\":0},\"regions\":[]}"
+    let detail = "{\"kind\":\"hello\",\"version\":1,\"sequence\":$sequence,\"values\":$values,\"capabilities\":[\"signIn\"]}"
+    "window.dispatchEvent(new CustomEvent(\"pi-host\",{detail:$detail}))"
+}

@@ -1,0 +1,12 @@
+Package {
+    name: "pi_roam_desktop"
+    version: "0.1.0"
+    entry: "pi_roam_desktop.main"
+    ffi: Ffi {
+        symbols: ["g_*", "gtk_*", "webkit_*", "jsc_*", "soup_*"]
+        linux: Link {
+            libs: ["webkitgtk-6.0", "soup-3.0", "javascriptcoregtk-6.0", "gtk-4", "gio-2.0", "gobject-2.0", "glib-2.0"]
+            lib_dirs: ["vendor/lib"]
+        }
+    }
+}

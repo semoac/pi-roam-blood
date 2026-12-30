@@ -1,0 +1,114 @@
+/// GTK 4, WebKitGTK 6, GLib and JavaScriptCore, as far as the shell needs them.
+/// Every object is an opaque `u64` pointer.
+namespace pi_roam_desktop
+
+extern service Gtk {
+    // Application
+    fn app_new(@ptr id: [u8], flags: u32) -> u64 = "gtk_application_new"
+    fn app_run(app: u64, argc: i32, argv: u64) -> i32 = "g_application_run"
+    fn app_quit(app: u64) = "g_application_quit"
+    fn app_active_window(app: u64) -> u64 = "gtk_application_get_active_window"
+
+    // Signals: one declaration per callback shape.
+    fn on_activate(obj: u64, @ptr name: [u8], cb: (u64, u64) -> (), data: u64, destroy: u64, flags: u32) -> u64 = "g_signal_connect_data"
+    fn on_notify(obj: u64, @ptr name: [u8], cb: (u64, u64, u64) -> (), data: u64, destroy: u64, flags: u32) -> u64 = "g_signal_connect_data"
+    fn on_close(obj: u64, @ptr name: [u8], cb: (u64, u64) -> i32, data: u64, destroy: u64, flags: u32) -> u64 = "g_signal_connect_data"
+    fn on_key(obj: u64, @ptr name: [u8], cb: (u64, u32, u32, u32, u64) -> i32, data: u64, destroy: u64, flags: u32) -> u64 = "g_signal_connect_data"
+    fn on_decide_policy(obj: u64, @ptr name: [u8], cb: (u64, u64, u32, u64) -> i32, data: u64, destroy: u64, flags: u32) -> u64 = "g_signal_connect_data"
+    fn on_load_changed(obj: u64, @ptr name: [u8], cb: (u64, u32, u64) -> (), data: u64, destroy: u64, flags: u32) -> u64 = "g_signal_connect_data"
+    fn on_load_failed(obj: u64, @ptr name: [u8], cb: (u64, u32, std.ffi.CStr, u64, u64) -> i32, data: u64, destroy: u64, flags: u32) -> u64 = "g_signal_connect_data"
+    fn on_permission(obj: u64, @ptr name: [u8], cb: (u64, u64, u64) -> i32, data: u64, destroy: u64, flags: u32) -> u64 = "g_signal_connect_data"
+    fn on_decide_destination(obj: u64, @ptr name: [u8], cb: (u64, std.ffi.CStr, u64) -> i32, data: u64, destroy: u64, flags: u32) -> u64 = "g_signal_connect_data"
+
+    // Window
+    fn window_new(app: u64) -> u64 = "gtk_application_window_new"
+    fn window_set_title(w: u64, @ptr title: [u8]) = "gtk_window_set_title"
+    fn window_set_icon_name(w: u64, @ptr name: [u8]) = "gtk_window_set_icon_name"
+    fn window_set_default_size(w: u64, width: i32, height: i32) = "gtk_window_set_default_size"
+    fn window_default_size(w: u64, mut width: i32, mut height: i32) = "gtk_window_get_default_size"
+    fn window_set_child(w: u64, child: u64) = "gtk_window_set_child"
+    fn window_present(w: u64) = "gtk_window_present"
+    fn window_close(w: u64) = "gtk_window_close"
+    fn window_maximize(w: u64) = "gtk_window_maximize"
+    fn window_is_maximized(w: u64) -> i32 = "gtk_window_is_maximized"
+    fn window_fullscreen(w: u64) = "gtk_window_fullscreen"
+    fn window_unfullscreen(w: u64) = "gtk_window_unfullscreen"
+    fn window_is_fullscreen(w: u64) -> i32 = "gtk_window_is_fullscreen"
+    fn widget_grab_focus(w: u64) -> i32 = "gtk_widget_grab_focus"
+    fn widget_add_controller(w: u64, controller: u64) = "gtk_widget_add_controller"
+    fn key_controller_new() -> u64 = "gtk_event_controller_key_new"
+    fn controller_set_phase(controller: u64, phase: u32) = "gtk_event_controller_set_propagation_phase"
+
+    fn on_create(obj: u64, @ptr name: [u8], cb: (u64, u64, u64) -> u64, data: u64, destroy: u64, flags: u32) -> u64 = "g_signal_connect_data"
+    fn idle_add(cb: u64 -> i32, data: u64) -> u32 = "g_idle_add"
+
+    // System browser
+    fn open_uri(@ptr uri: [u8], context: u64, error: u64) -> i32 = "g_app_info_launch_default_for_uri"
+
+    // Network session. `g_object_new` is variadic: one property and the NULL that ends the list.
+    fn session_new(@ptr data_dir: [u8], @ptr cache_dir: [u8]) -> u64 = "webkit_network_session_new"
+    fn session_cookies(session: u64) -> u64 = "webkit_network_session_get_cookie_manager"
+    fn cookies_persist(manager: u64, @ptr path: [u8], storage: u32) = "webkit_cookie_manager_set_persistent_storage"
+    fn view_type() -> u64 = "webkit_web_view_get_type"
+    fn object_new(type_id: u64, ...@ptr property: [u8], value: u64, end: u64) -> u64 = "g_object_new"
+    fn settings_default() -> u64 = "gtk_settings_get_default"
+    fn object_set_int(obj: u64, ...@ptr property: [u8], value: i32, end: u64) = "g_object_set"
+    fn settings_reset(settings: u64, @ptr property: [u8]) = "gtk_settings_reset_property"
+    fn object_ref(obj: u64) -> u64 = "g_object_ref"
+
+    // Web view
+    fn view_load_uri(view: u64, @ptr uri: [u8]) = "webkit_web_view_load_uri"
+    fn view_load_error_page(view: u64, @ptr html: [u8], @ptr content_uri: [u8], base_uri: u64) = "webkit_web_view_load_alternate_html"
+    fn view_reload(view: u64) = "webkit_web_view_reload"
+    fn view_uri(view: u64) -> Option<std.ffi.CStr> = "webkit_web_view_get_uri"
+    fn view_title(view: u64) -> Option<std.ffi.CStr> = "webkit_web_view_get_title"
+    fn view_zoom(view: u64) -> f64 = "webkit_web_view_get_zoom_level"
+    fn view_set_zoom(view: u64, level: f64) = "webkit_web_view_set_zoom_level"
+    fn view_settings(view: u64) -> u64 = "webkit_web_view_get_settings"
+    fn settings_set_clipboard(settings: u64, on: i32) = "webkit_settings_set_javascript_can_access_clipboard"
+    fn view_evaluate(view: u64, @ptr script: [u8], length: i64, world: u64, source_uri: u64, cancellable: u64, callback: u64, data: u64) = "webkit_web_view_evaluate_javascript"
+    fn view_content_manager(view: u64) -> u64 = "webkit_web_view_get_user_content_manager"
+    fn register_message_handler(manager: u64, @ptr name: [u8], world: u64) -> i32 = "webkit_user_content_manager_register_script_message_handler"
+    fn js_to_json(value: u64, indent: u32) -> Option<std.ffi.CStr> = "jsc_value_to_json"
+
+    // Navigation decisions
+    fn decision_action(decision: u64) -> u64 = "webkit_navigation_policy_decision_get_navigation_action"
+    fn action_type(action: u64) -> u32 = "webkit_navigation_action_get_navigation_type"
+    fn action_request(action: u64) -> u64 = "webkit_navigation_action_get_request"
+    fn request_uri(request: u64) -> Option<std.ffi.CStr> = "webkit_uri_request_get_uri"
+    fn response_mime_supported(decision: u64) -> i32 = "webkit_response_policy_decision_is_mime_type_supported"
+    fn response_of(decision: u64) -> u64 = "webkit_response_policy_decision_get_response"
+    fn response_headers(response: u64) -> u64 = "webkit_uri_response_get_http_headers"
+    fn header(headers: u64, @ptr name: [u8]) -> Option<std.ffi.CStr> = "soup_message_headers_get_one"
+    fn policy_ignore(decision: u64) = "webkit_policy_decision_ignore"
+    fn policy_download(decision: u64) = "webkit_policy_decision_download"
+
+    // Load errors
+    fn error_matches(error: u64, domain: u32, code: i32) -> i32 = "g_error_matches"
+    fn network_error_quark() -> u32 = "webkit_network_error_quark"
+    fn policy_error_quark() -> u32 = "webkit_policy_error_quark"
+
+    // Permissions
+    fn instance_is_a(instance: u64, type_id: u64) -> i32 = "g_type_check_instance_is_a"
+    fn notification_request_type() -> u64 = "webkit_notification_permission_request_get_type"
+    fn clipboard_request_type() -> u64 = "webkit_clipboard_permission_request_get_type"
+    fn permission_allow(request: u64) = "webkit_permission_request_allow"
+    fn permission_deny(request: u64) = "webkit_permission_request_deny"
+
+    // Downloads
+    fn user_special_dir(directory: u32) -> Option<std.ffi.CStr> = "g_get_user_special_dir"
+    fn download_set_destination(download: u64, @ptr path: [u8]) = "webkit_download_set_destination"
+}
+
+/// A C string as a `str`; `NULL` and bad UTF-8 read as empty.
+fn cstr_text(c: Option<std.ffi.CStr>) -> str {
+    let .Some(s) = c else { return "" }
+    s.to_str() ?? ""
+}
+
+/// `s` as the NUL-terminated `const char *` C wants. C copies every string it is given here.
+fn z(s: str) -> Vec<u8> {
+    let bytes = std.bytes.of_str(s)
+    bytes.push(0)
+    bytes
+}
