@@ -2,7 +2,11 @@
 
 Cliente de escritorio **no oficial** para Linux de [Pi Roam](https://github.com/earendil-works/pi/), escrito en Blood sobre GTK4 y WebKitGTK 6. Es una ventana nativa para la interfaz web: Pi Roam tiene que estar **instalado previamente** en el equipo.
 
-## Requisitos
+## Binario precompilado (x86_64)
+
+Descarga `pi-roam-desktop-<versión>-linux-x86_64.tar.gz` desde [Releases](https://github.com/semoac/pi-roam-blood/releases), descomprímelo y ejecuta `./install.sh`. No necesita `blood` ni `clang`, solo Pi Roam, GTK4, WebKitGTK 6, libsoup 3, glibc 2.34 o superior y una CPU x86-64-v3.
+
+## Requisitos para compilar
 
 - Pi Roam instalado.
 - `blood` 0.0.28.

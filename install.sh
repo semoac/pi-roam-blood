@@ -1,5 +1,5 @@
 #!/bin/sh
-# Builds and installs pi-roam-desktop for the current user (no root needed).
+# Installs (building from source in a checkout) pi-roam-desktop for the current user (no root needed).
 # Usage: ./install.sh [--uninstall]
 set -eu
 
@@ -34,19 +34,25 @@ case "${1:-}" in
     *) die "opción desconocida: $1 (uso: ./install.sh [--uninstall])" ;;
 esac
 
-command -v blood >/dev/null 2>&1 || die "no se encontró 'blood' en el PATH"
-command -v clang >/dev/null 2>&1 || die "no se encontró 'clang' (se necesita 16 o superior)"
-clang_major=$(clang -dumpversion | cut -d. -f1)
-[ "$clang_major" -ge 16 ] || die "se necesita clang 16 o superior (instalado: $clang_major)"
-
 build_dir=$(mktemp -d)
 trap 'rm -rf -- "$build_dir"' EXIT
 trap 'exit 1' HUP INT TERM
 
-cd "$root"
-blood build -o "$build_dir/$bin_name"
+if [ -f "$root/package.blood" ]; then
+    command -v blood >/dev/null 2>&1 || die "no se encontró 'blood' en el PATH"
+    command -v clang >/dev/null 2>&1 || die "no se encontró 'clang' (se necesita 16 o superior)"
+    clang_major=$(clang -dumpversion | cut -d. -f1)
+    [ "$clang_major" -ge 16 ] || die "se necesita clang 16 o superior (instalado: $clang_major)"
+    cd "$root"
+    blood build -o "$build_dir/$bin_name"
+    binary=$build_dir/$bin_name
+else
+    # Release archive: the binary comes already built.
+    binary=$root/$bin_name
+    [ -f "$binary" ] || die "no se encontró el binario $binary"
+fi
 
-install -Dm755 -- "$build_dir/$bin_name" "$bin_path"
+install -Dm755 -- "$binary" "$bin_path"
 install -Dm644 -- "$root/packaging/$app_id.svg" "$icon_path"
 
 # Quote Exec as the Desktop Entry spec requires, then escape it for sed.
